@@ -47,7 +47,7 @@ item_2:
     sudo ip link set $apwlan down;
     sudo iw $apwlan set type managed; 
     sudo ip link set $apwlan up;
-    sudo berate_ap -n --eap --eap-cert-path ~/.config/etwincerts/berate_certs --mana-wpe --wpa-sycophant --mana-credout $output $apwlan $ssid
+    sudo berate_ap -n --eap --no-virt --eap-cert-path ~/.config/etwincerts/berate_certs --mana-wpe --wpa-sycophant --mana-credout $output $apwlan $ssid
 
 item_3:
   description: запуск wpa_sycophant (Evil Client)

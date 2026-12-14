@@ -30,7 +30,7 @@ item_1:
   script: |-
     SRC_PEM="/etc/eaphammer/certs/active/fullchain.pem";
     SRC_DH="/etc/eaphammer/certs/dh";
-    OUT_DIR="~/.config/etwincerts/berate_certs";
+    OUT_DIR=~/.config/etwincerts/berate_certs;
     mkdir -p "$OUT_DIR";
     openssl pkey -in "$SRC_PEM" -out "$OUT_DIR/hostapd.key.pem";
     awk '/-----BEGIN CERTIFICATE-----/{c++} c==1{print}' "$SRC_PEM" > "$OUT_DIR/hostapd.cert.pem";

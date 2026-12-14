@@ -29,7 +29,7 @@ item_1:
   description: забрать текущий активный сертификат у eaphammer
   script: |-
     SRC_PEM="/etc/eaphammer/certs/active/fullchain.pem";
-    SRC_DH="/etc/eaphammer/certs/dh/dhparam.pem";
+    SRC_DH="/etc/eaphammer/certs/dh";
     OUT_DIR="~/.config/etwincerts/berate_certs";
     mkdir -p "$OUT_DIR";
     openssl pkey -in "$SRC_PEM" -out "$OUT_DIR/hostapd.key.pem";

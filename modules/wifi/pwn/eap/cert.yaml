@@ -1,0 +1,48 @@
+description: |-
+  Генерирует самоподписной сертификат (временный скрипт. Лучше реализовать через openssl)
+
+author: vinzekatze
+
+arguments:
+  org:
+    default: OOO Company
+    description: название компании (item 1)
+    metavar: O
+  cn:
+    default: company.ru
+    description: домен (item 1)
+    metavar: CN
+  email:
+    default: it@company.ru
+    description: почта (item 1)
+  org-unit:
+    default: IT
+    metavar: OU
+    description: департамент (item 1)
+  country:
+    default: RU
+    metavar: C
+    description: страна (item 1)
+  state:
+    default: Moscow
+    metavar: ST
+    description: регион, область (item 1)
+  locale:
+    default: Moscow
+    metavar: L
+    description: город (item 1)
+  
+mode:
+  format:
+    org: '{!r}'
+    cn: '{!r}'
+    email: '{!r}'
+    org-unit: '{!r}'
+    country: '{!r}'
+    state: '{!r}'
+    locale: '{!r}'
+
+
+shell: bash
+script: >-
+    sudo eaphammer --bootstrap --country #country# --state #state# --locale #locale# --org #org# --org-unit #org-unit# --email #email# --cn #cn#

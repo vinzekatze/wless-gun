@@ -25,3 +25,5 @@ mdk4
 routersploit
 wifipumpkin3
 reaver
+wpa-sycophant
+berate-ap

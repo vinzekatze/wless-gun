@@ -1,0 +1,95 @@
+description: |-
+  Забирает сертификаты с EAP-точки доступа.
+  Посмотреть атрибуты:
+    openssl x509 -in cert.pem -text -noout
+
+author: vinzekatze, chat-gpt
+
+arguments:
+  interface:
+    description: интерфейс
+    replacer: '#interface#'
+  ssid:
+    description: essid целевой сети
+    replacer: '#ssid#'
+
+mode:
+  format:
+    interface: '{!r}'
+    ssid: '{!r}'
+
+shell: bash
+script: |-
+  set -e
+  umask 077
+
+  IFACE=#interface#
+  SSID=#ssid#
+  CTRL="/run/wpa_cert_probe"
+
+  # 1. Освобождаем интерфейс от NetworkManager
+  sudo nmcli dev set "$IFACE" managed no
+  sleep 1
+  sudo ip link set "$IFACE" down
+  sudo iw "$IFACE" set type managed
+  sudo ip link set "$IFACE" up
+
+  dir_name=$(echo "$SSID" | sed -E 's/[^a-zA-Zа-яА-ЯёЁ0-9.-]+/_/g; s/^_|_$//g')
+  mkdir -p $dir_name
+  cd $dir_name
+
+  # 2. Создаём конфигурацию без реальных credentials
+  cat > probe.conf <<CONF
+  ctrl_interface=$CTRL
+  cert_in_cb=1
+  fast_reauth=0
+  update_config=0
+
+  network={
+      ssid="$SSID"
+      key_mgmt=WPA-EAP
+      proto=RSN
+      eap=PEAP
+      identity="anonymous"
+      password="dummy"
+      phase2="auth=MSCHAPV2"
+      ca_cert="probe://"
+      disabled=1
+  }
+  CONF
+
+  # 3. Запускаем wpa_supplicant
+  sudo wpa_supplicant -B \
+      -i "$IFACE" -D nl80211 -c "$PWD/probe.conf"
+
+  # Останавливаем диагностический supplicant при выходе
+  trap 'sudo wpa_cli -p "$CTRL" -i "$IFACE" terminate >/dev/null 2>&1 || true' EXIT
+
+  # 4. Подключаем wpa_cli, затем запускаем EAP
+  {
+      sleep 2
+      echo "enable_network 0"
+      sleep 20
+      echo "quit"
+  } | sudo script -q -c \
+      "wpa_cli -p $CTRL -i $IFACE" /dev/null > events.log
+
+  # 5. Останавливаем supplicant
+  sudo wpa_cli -p "$CTRL" -i "$IFACE" terminate
+  trap - EXIT
+
+  # 6. Извлекаем сертификаты первой попытки и конвертируем их
+  sed -nE \
+      '/CTRL-EVENT-EAP-FAILURE/q;
+      s/.*CTRL-EVENT-EAP-PEER-CERT depth=([0-9]+).* cert=([0-9a-fA-F]+).*/\1 \2/p' \
+      events.log |
+  while read -r depth hex; do
+      printf '%s' "$hex" | xxd -r -p > "cert-$depth.der"
+      openssl x509 -inform DER \
+          -in "cert-$depth.der" -out "cert-$depth.pem"
+      echo -e "\e[1;93m[saved] CERT INFO: \e[0mcert-$depth.pem";
+      openssl x509 -in cert-$depth.pem -text -noout | tee cert-$depth.info
+      echo
+  done
+
+  cd ../

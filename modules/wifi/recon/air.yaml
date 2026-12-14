@@ -36,7 +36,7 @@ arguments:
     description: фильтровать по минимальной мощности сигнала
     metavar: POWER
     replacer: '#POWER#'
-    regex: '-\d+'
+    regex: '\d+'
   scan: 
     default:
       -
@@ -52,7 +52,7 @@ mode:
     i: '{!r}'
     o: '{!r}'
     b: '--bssid {!r}'
-    p: '--min-power {!r}'
+    p: '--min-power -{}'
   join:
     c: ','
   pformat:

@@ -38,7 +38,7 @@ mode:
     essid: '{!r}'
     c: '{!r}'
     b: '--bssid {!r}'
-    s: '--server-cert {!r}'
+    s: '--server-cert $(realpath {!r})'
 
 shell: bash
 script: |-

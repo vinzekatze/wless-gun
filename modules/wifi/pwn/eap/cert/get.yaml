@@ -12,11 +12,11 @@ arguments:
   ssid:
     description: essid целевой сети
     replacer: '#ssid#'
-  eap:
+  ttls:
     default:
       - PEAP
       - TTLS
-    description: протокол аутентификации 802.1X
+    description: использовать TTLS вместо PEAP
     replacer: '#eap#'
   phase2:
     default: 

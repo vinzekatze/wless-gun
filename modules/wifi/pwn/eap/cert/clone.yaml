@@ -1,0 +1,403 @@
+description: |-
+  Клонирует цепочку сертификатов, полученную с помощью cert/get
+
+author: vinzekatze, qwen3.8-27b
+
+arguments:
+  input:
+    description: директория с файлами собранных сертификатов
+  output:
+    description: путь выходного .pem файла
+  v:
+    default:
+      - 'False'
+      - 'True'
+    description: дополнительно сохранить логи (report.txt, manifest.json)
+    replacer: '#verbose#'
+
+mode:
+  format:
+    input: '{!r}'
+    output: '{!r}'
+
+shell: python3
+script: |-
+  import hashlib
+  import json
+  import re
+  import subprocess
+  import sys
+  import tempfile
+  from datetime import datetime, timezone
+  from pathlib import Path
+
+  try:
+      from cryptography import x509
+      from cryptography.hazmat.primitives.asymmetric import rsa, ec
+      from cryptography.hazmat.primitives import hashes, serialization
+      from cryptography.hazmat.primitives.serialization import (
+          Encoding, PrivateFormat, NoEncryption, load_pem_private_key,
+      )
+      from cryptography.x509.oid import ExtensionOID
+      SKI_OID = ExtensionOID.SUBJECT_KEY_IDENTIFIER
+      AKI_OID = ExtensionOID.AUTHORITY_KEY_IDENTIFIER
+  except ImportError as e:
+      print(f"FATAL: нужен python3-cryptography: {e}")
+      sys.exit(2)
+
+  # ============================ ПАРАМЕТРЫ ============================
+  INPUT_DIR  = #input#
+  OUTPUT_PEM = #output#
+  VERBOSE    = #verbose#
+  # ====================================================================
+
+  PEM_BLOCK_RE = re.compile(
+      rb"-----BEGIN (?P<label>[A-Z0-9 ]+)-----\n(?P<body>.*?)-----END (?P=label)-----",
+      re.DOTALL,
+  )
+  KEY_LABELS = {"PRIVATE KEY", "RSA PRIVATE KEY",
+                "EC PRIVATE KEY", "ENCRYPTED PRIVATE KEY"}
+  # OID -> человекочитаемое имя (для diff-отчёта)
+  OID_NAMES = {
+      ExtensionOID.SUBJECT_ALTERNATIVE_NAME: "SAN",
+      ExtensionOID.KEY_USAGE: "keyUsage",
+      ExtensionOID.EXTENDED_KEY_USAGE: "extendedKeyUsage",
+      ExtensionOID.BASIC_CONSTRAINTS: "basicConstraints",
+      SKI_OID: "subjectKeyIdentifier",
+      AKI_OID: "authorityKeyIdentifier",
+  }
+
+  def log(msg: str = "") -> None:
+      print(msg)
+
+  # ---------------- разбор входа ----------------
+  def load_pem_blocks(path: Path):
+      data = path.read_bytes()
+      return [(m.group("label").decode("ascii", "replace").strip(),
+              m.group(0).decode("ascii", "replace"))
+              for m in PEM_BLOCK_RE.finditer(data)]
+
+  def name_str(name) -> str:
+      return name.rfc4514_string()
+
+  def ext_repr(ext) -> str:
+      v = ext.value
+      try:
+          return v.get_public_bytes().hex()
+      except AttributeError:
+          try:
+              return str(v)
+          except Exception:
+              return type(v).__name__
+
+  def key_desc(key) -> str:
+      if isinstance(key, rsa.RSAPublicKey):
+          return f"RSA/{key.key_size}"
+      if isinstance(key, ec.EllipticCurvePublicKey):
+          return f"EC/{getattr(key.curve, 'name', '?')}"
+      return type(key).__name__
+
+  # ---------------- генерация ----------------
+  def new_key_like(old_key, notes, idx):
+      if isinstance(old_key, ec.EllipticCurvePublicKey):
+          cname = getattr(old_key.curve, "name", "")
+          if cname == "secp256r1":
+              return ec.generate_private_key(ec.SECP256R1())
+          if cname == "secp384r1":
+              return ec.generate_private_key(ec.SECP384R1())
+          if cname == "secp521r1":
+              return ec.generate_private_key(ec.SECP521R1())
+          notes.append(f"{idx}: кривая {cname or '?'} нестандартная -> secp256r1")
+          return ec.generate_private_key(ec.SECP256R1())
+      if isinstance(old_key, rsa.RSAPublicKey):
+          size = max(2048, (old_key.key_size + 63) // 64 * 64)
+          if size != old_key.key_size:
+              notes.append(f"{idx}: RSA {old_key.key_size} -> {size}")
+          return rsa.generate_private_key(public_exponent=65537, key_size=size)
+      notes.append(f"{idx}: тип ключа {type(old_key).__name__} не поддерживается "
+                  f"-> secp256r1")
+      return ec.generate_private_key(ec.SECP256R1())
+
+  def sig_hash_algorithm(old_name: str):
+      """Хеш-алгоритм по OID-имени оригинала (50.x: sign() сам выбирает
+      ECDSA/PKCS1v15 по типу ключа, ему нужен только хеш)."""
+      m = re.search(r"(SHA\d+|SHA3-512|SHA3-384|SHA3-256)", old_name.upper())
+      hname = m.group(1) if m else "SHA256"
+      try:
+          return getattr(hashes, hname)()
+      except AttributeError:
+          return hashes.SHA256()
+
+  def copy_extensions(old_cert, new_key, issuer_pub, notes, idx):
+      """Extensions 1:1; SKI/AKI — пересчёт под новые ключи.
+      Возвращает список (critical, extvalue) для builder.add_extension(value, critical)."""
+      out = []
+      for ext in old_cert.extensions:
+          if ext.oid == SKI_OID:
+              out.append((ext.critical,
+                          x509.SubjectKeyIdentifier.from_public_key(new_key.public_key())))
+          elif ext.oid == AKI_OID:
+              out.append((ext.critical,
+                          x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_pub)))
+          else:
+              out.append((ext.critical, ext.value))
+      present = {ext.oid for ext in old_cert.extensions}
+      for oid, what in ((ExtensionOID.SUBJECT_ALTERNATIVE_NAME, "SAN"),
+                        (ExtensionOID.KEY_USAGE, "KeyUsage"),
+                        (ExtensionOID.EXTENDED_KEY_USAGE, "EKU"),
+                        (ExtensionOID.BASIC_CONSTRAINTS, "BasicConstraints"),
+                        (SKI_OID, "SKI"), (AKI_OID, "AKI")):
+          if oid not in present:
+              notes.append(f"{idx}: атрибут {what} отсутствует во входном серте "
+                          f"— в новом тоже отсутствует (1:1)")
+      return out
+
+  # ---------------- self-check ----------------
+  def diff_cert(old_c, new_c, idx, root_missing: bool, last_i: bool):
+      diffs, expected = [], []
+      if name_str(old_c.subject) != name_str(new_c.subject):
+          diffs.append(f"subject: {name_str(old_c.subject)} -> "
+                      f"{name_str(new_c.subject)}")
+      if old_c.serial_number != new_c.serial_number:
+          diffs.append(f"serial: {old_c.serial_number} -> {new_c.serial_number}")
+      if (old_c.not_valid_before_utc, old_c.not_valid_after_utc) != \
+        (new_c.not_valid_before_utc, new_c.not_valid_after_utc):
+          diffs.append("срок действия изменился")
+      old_exts = {ext.oid: ext_repr(ext) for ext in old_c.extensions}
+      new_exts = {ext.oid: ext_repr(ext) for ext in new_c.extensions}
+      for oid in sorted(set(old_exts) | set(new_exts), key=lambda o: o.dotted_string):
+          nm = OID_NAMES.get(oid, str(oid))
+          if old_exts.get(oid) != new_exts.get(oid):
+              if oid in (SKI_OID, AKI_OID):
+                  expected.append(f"{nm}: пересчитан под новый ключ (RFC 5280)")
+              elif (root_missing and last_i and oid == AKI_OID):
+                  expected.append(f"{nm}: пересчитан (self-signed)")
+              else:
+                  diffs.append(f"{nm}: значение изменилось")
+      # issuer: отличие допустимо ТОЛЬКО в случае missing-root/self-signed
+      if name_str(old_c.issuer) != name_str(new_c.issuer):
+          if root_missing and last_i:
+              expected.append(
+                  f"issuer (root отсутствует во входе): {name_str(old_c.issuer)} "
+                  f"-> {name_str(new_c.issuer)} (self)")
+          else:
+              diffs.append(f"issuer: {name_str(old_c.issuer)} -> "
+                          f"{name_str(new_c.issuer)}")
+      return diffs, expected
+
+  def main() -> int:
+      in_dir = Path(INPUT_DIR).expanduser()
+      out_pem = Path(OUTPUT_PEM).expanduser()
+      notes = []
+
+      if not in_dir.is_dir():
+          print(f"FATAL: INPUT_DIR не существует: {in_dir}")
+          return 2
+      pem_files = sorted(set(in_dir.glob("*.pem")) | set(in_dir.glob("*.key")),
+                        key=lambda p: p.name)
+      if not pem_files:
+          print(f"FATAL: в {in_dir} нет .pem/.key-файлов")
+          return 2
+
+      certs, keys = [], []
+      for f in pem_files:
+          for label, text in load_pem_blocks(f):
+              if label in KEY_LABELS:
+                  try:
+                      keys.append((f, load_pem_private_key(text.encode(),
+                                                          password=None)))
+                  except Exception as e:
+                      notes.append(f"ключ в {f.name}: не распарсен ({e})")
+              elif label == "CERTIFICATE":
+                  try:
+                      certs.append((f, x509.load_pem_x509_certificate(
+                          text.encode())))
+                  except Exception as e:
+                      notes.append(f"{f.name}: сертификат не распарсен ({e})")
+      if not certs:
+          print("FATAL: не распарсился ни один сертификат")
+          return 2
+
+      # --- порядок входной цепочки: cert-0 (лист) -> по issuer/subject ---
+      def issn(c):
+          return c.subject == c.issuer
+
+      leaf_i = next((i for i, (_, c) in enumerate(certs) if not issn(c)), 0)
+      if all(issn(c) for _, c in certs):
+          notes.append("все входные серты self-signed; лист = cert-0")
+      old_chain = [certs[leaf_i][1]]
+      rest = [c for i, (_, c) in enumerate(certs) if i != leaf_i]
+      while rest:
+          issuer = old_chain[-1].issuer
+          nxt = next((c for c in rest if c.subject == issuer), None)
+          if nxt is None:
+              notes.append(f"входная цепочка обрывается: issuer "
+                          f"{name_str(issuer)} отсутствует среди входных сертов")
+              break
+          old_chain.append(nxt)
+          rest.remove(nxt)  # без этого self-signed root матчит самого себя и цикл бесконечен
+
+      root_missing = not issn(old_chain[-1])
+      n = len(old_chain)
+      log("=== gen_cert_clone ===")
+      log(f"INPUT_DIR : {in_dir}")
+      log(f"OUTPUT_PEM: {out_pem}")
+      log(f"вход     : {n} звеньев; лист = {name_str(old_chain[0].subject)}")
+      if root_missing:
+          log(f"примеч.  : root CA (issuer={name_str(old_chain[-1].issuer)}) "
+              f"отсутствует — последнее звено self-signed")
+
+      # --- новые ключи (тип как у оригинала) ---
+      new_keys = [new_key_like(c.public_key(), notes, f"cert-{i}")
+                  for i, c in enumerate(old_chain)]
+
+      # --- новые сертификаты: лист->корень; issuer_i = subject_{i+1};
+      #     последнее: self-signed собственным subject ---
+      new_certs = []
+      for i, old_c in enumerate(old_chain):
+          subj = x509.Name([x509.NameAttribute(a.oid, a.value)
+                            for a in old_c.subject])
+          issuer = (x509.Name([x509.NameAttribute(a.oid, a.value)
+                              for a in old_chain[i + 1].subject])
+                    if i < n - 1 else subj)
+          issuer_pub = (new_keys[i + 1].public_key() if i < n - 1
+                        else new_keys[i].public_key())
+          builder = (x509.CertificateBuilder()
+                    .subject_name(subj)
+                    .issuer_name(issuer)
+                    .public_key(new_keys[i].public_key())
+                    .serial_number(old_c.serial_number)
+                    .not_valid_before(old_c.not_valid_before_utc)
+                    .not_valid_after(old_c.not_valid_after_utc))
+          for critical, extval in copy_extensions(old_c, new_keys[i], issuer_pub,
+                                                  notes, f"cert-{i}"):
+              builder = builder.add_extension(extval, critical)
+          signing_key = new_keys[i + 1] if i < n - 1 else new_keys[i]
+          new_c = builder.sign(private_key=signing_key,
+                              algorithm=sig_hash_algorithm(
+                                  old_c.signature_algorithm_oid._name))
+          new_certs.append(new_c)
+          log(f"[cert-{i}] {name_str(subj)}: {key_desc(new_keys[i].public_key())}"
+              f" -> подписан: "
+              f"{name_str(issuer) + ' (self)'}")
+
+      # --- self-check ---
+      log("=== SELF-CHECK ===")
+      diffs_all = []
+      ok = True
+      for i, (old_c, new_c) in enumerate(zip(old_chain, new_certs)):
+          diffs, expected = diff_cert(old_c, new_c, f"cert-{i}", root_missing,
+                                      i == n - 1)
+          diffs_all.extend(f"cert-{i}: {d}" for d in diffs)
+          diffs_all.extend(f"cert-{i}: EXPECTED: {d}" for d in expected)
+          if diffs:
+              ok = False
+      # внутренний verify: подпись листа новым ключом issuer-звена
+      # (50.x: verify_directly_issued_by принимает Certificate, не публичный ключ)
+      iv_ok = True
+      try:
+          issuer_cert = new_certs[1] if n > 1 else new_certs[0]
+          new_certs[0].verify_directly_issued_by(issuer_cert)
+      except Exception as e:
+          iv_ok = False
+          diffs_all.append(f"internal verify: {e}")
+      # openssl verify (tempdir: лист + ca-звенья, ключи не нужны)
+      ossl_rc, ossl_out = -1, ""
+      with tempfile.TemporaryDirectory() as td:
+          tdp = Path(td)
+          for i, c in enumerate(new_certs):
+              (tdp / f"c{i}.pem").write_text(c.public_bytes(Encoding.PEM).decode())
+          # trusted store: все ca-звенья (issuer-и); для одиночного self-signed — сам лист
+          ca_parts = new_certs[1:] if n > 1 else new_certs[:1]
+          cafile = tdp / "ca-bundle.pem"
+          cafile.write_text("".join(
+              c.public_bytes(Encoding.PEM).decode() for c in ca_parts))
+          try:
+              r = subprocess.run(
+                  ["openssl", "verify", "-CAfile", str(cafile),
+                  str(tdp / "c0.pem")],
+                  capture_output=True, text=True, timeout=30)
+              ossl_rc, ossl_out = r.returncode, (r.stdout + r.stderr).strip()
+          except Exception as e:
+              ossl_out = str(e)
+      log(f"internal verify : {'OK' if iv_ok else 'FAIL'}")
+      log(f"attr diff       : {'OK' if ok else 'FAIL'}")
+      if not ok:
+          for d in diffs_all:
+              log(f"  UNEXPECTED: {d}")
+      log(f"openssl verify  : rc={ossl_rc} {ossl_out}")
+      totpass = iv_ok and ok and ossl_rc == 0
+      log(f"ITOG: {'PASS' if totpass else 'FAIL'}")
+
+      # --- выходной PEM: [key_0 (PKCS#8)] [cert-0..N-1] ---
+      leaf_key_pem = new_keys[0].private_bytes(
+          Encoding.PEM,
+          PrivateFormat.PKCS8,
+          NoEncryption()).decode()
+      blocks = [leaf_key_pem] + [c.public_bytes(Encoding.PEM).decode()
+                                for c in new_certs]
+      out_pem.parent.mkdir(parents=True, exist_ok=True)
+      out_pem.write_text("\n".join(blocks))
+      log(f"написано       : {out_pem} ({1 + n} PEM-блоков: 1 key + {n} cert)")
+
+      # --- отчёт ---
+      if VERBOSE:
+          lines = ["gen_cert_clone — отчёт",
+                  f"время: {datetime.now(timezone.utc).isoformat()}",
+                  f"вход: {in_dir}", f"выход: {out_pem}",
+                  f"цепочка: {n} звеньев (0=лист ... {n-1}=корень)", ""]
+          for i, (old_c, new_c) in enumerate(zip(old_chain, new_certs)):
+              lines.append(f"--- cert-{i} ---")
+              lines.append(f"  subject old: {name_str(old_c.subject)}")
+              lines.append(f"  subject new: {name_str(new_c.subject)}")
+              lines.append(f"  serial      : {new_c.serial_number}")
+              lines.append(f"  срок        : {new_c.not_valid_before_utc:%Y-%m-%d %H:%M} "
+                          f"-> {new_c.not_valid_after_utc:%Y-%m-%d %H:%M} (UTC)")
+              lines.append(f"  подпись     : "
+                          f"{old_c.signature_algorithm_oid._name} (оригинал)")
+              lines.append(f"  ключ        : {key_desc(new_c.public_key())} (новый)")
+              lines.append(f"  extensions  : " + ", ".join(
+                  f"{OID_NAMES.get(e.oid, str(e.oid))}{'(C)' if e.critical else ''}"
+                  for e in new_c.extensions))
+              if root_missing and i == n - 1:
+                  lines.append(f"  diff        : EXPECTED: issuer (root отсутствует "
+                              f"во входе): {name_str(old_c.issuer)} -> "
+                              f"{name_str(new_c.issuer)} (self)")
+              lines.append("")
+          lines.append("=== SELF-CHECK ===")
+          lines.append(f"internal verify: {'OK' if iv_ok else 'FAIL'}")
+          lines.append(f"attr diff      : {'OK' if ok else 'FAIL'}")
+          if diffs_all:
+              for d in diffs_all:
+                  lines.append(f"  {d}")
+          lines.append(f"openssl verify : rc={ossl_rc} {ossl_out}")
+          if notes:
+              lines.append("notes:")
+              for nt in notes:
+                  lines.append(f"  - {nt}")
+          lines.append(f"ITOG: {'PASS' if totpass else 'FAIL'}")
+          (out_pem.parent / "report.txt").write_text("\n".join(lines))
+          manifest = {
+              "generated": datetime.now(timezone.utc).isoformat(),
+              "input_dir": str(in_dir),
+              "output_pem": str(out_pem),
+              "chain_length": n,
+              "internal_verify": {"ok": iv_ok},
+              "attr_diff": {"ok": ok, "diffs": diffs_all},
+              "openssl_verify": {"rc": ossl_rc, "out": ossl_out},
+              "notes": notes,
+              "note": ("SKI/AKI пересчитаны под новые ключи (RFC 5280, SHA1 "
+                      "публичного ключа) — расхождение по этим полям ожидаемо "
+                      "и не учитывается в diff. DER-типы строковых Name-атрибутов "
+                      "(PrintableString vs UTF8String) могут различаться при "
+                      "сохранении значения."),
+              "itog": totpass,
+          }
+          (out_pem.parent / "manifest.json").write_text(
+              json.dumps(manifest, indent=2, ensure_ascii=False))
+          log("отчёт          : " + str(out_pem.parent / "report.txt") +
+              " + manifest.json")
+      return 0 if totpass else 1
+
+  if __name__ == "__main__":
+      sys.exit(main())

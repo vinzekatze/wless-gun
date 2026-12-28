@@ -1,7 +1,5 @@
 description: |-
-  НЕ РАБОТАЕТ.
-  
-  Забирает сертификаты с EAP-точки доступа.
+  Забирает сертификаты с EAP точки доступа.
   Посмотреть атрибуты:
     openssl x509 -in cert.pem -text -noout
 
@@ -14,11 +12,27 @@ arguments:
   ssid:
     description: essid целевой сети
     replacer: '#ssid#'
+  eap:
+    default:
+      - PEAP
+      - TTLS
+    description: протокол аутентификации 802.1X
+    replacer: '#eap#'
+  phase2:
+    default: 
+      - auth=MSCHAPV2
+      - autheap=MSCHAPV2
+      - auth=PAP
+      - auth=MSCHAP
+      - auth=CHAP
+    description: протокол phase2
+    replacer: '#phase2#'
 
 mode:
   format:
     interface: '{!r}'
     ssid: '{!r}'
+    phase2: '{!r}'
 
 shell: bash
 script: |-
@@ -27,6 +41,8 @@ script: |-
 
   IFACE=#interface#
   SSID=#ssid#
+  EAP=#eap#
+  PHASE2=#phase2#
   CTRL="/run/wpa_cert_probe"
 
   # 1. Освобождаем интерфейс от NetworkManager
@@ -51,10 +67,10 @@ script: |-
       ssid="$SSID"
       key_mgmt=WPA-EAP
       proto=RSN
-      eap=PEAP
-      identity="anonymous"
-      password="dummy"
-      phase2="auth=MSCHAPV2"
+      eap=$EAP
+      identity="iivanov"
+      password="1234"
+      phase2="$PHASE2"
       ca_cert="probe://"
       disabled=0
   }
@@ -74,7 +90,7 @@ script: |-
       sleep 20
       echo "quit"
   } | sudo script -q -c \
-      "wpa_cli -p $CTRL -i $IFACE" /dev/null > events.log
+      "wpa_cli -p $CTRL -i $IFACE" /dev/null | tee events.log
 
   # 5. Останавливаем supplicant
   sudo wpa_cli -p "$CTRL" -i "$IFACE" terminate
@@ -89,9 +105,10 @@ script: |-
       printf '%s' "$hex" | xxd -r -p > "cert-$depth.der"
       openssl x509 -inform DER \
           -in "cert-$depth.der" -out "cert-$depth.pem"
-      echo -e "\e[1;93m[saved] CERT INFO: \e[0mcert-$depth.pem";
-      openssl x509 -in cert-$depth.pem -text -noout | tee cert-$depth.info
-      echo
+  done
+  for cert in cert-*.pem; do
+      echo -e "\e[1;92m[info]  CERT FILE: \e[0m$cert";
+      openssl x509 -in $cert -text -noout | tee $cert.info; echo;
   done
 
   cd ../

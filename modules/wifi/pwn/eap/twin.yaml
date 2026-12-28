@@ -14,6 +14,12 @@ arguments:
   essid:
     description: essid целевой сети
     replacer: '#essid#'
+  s:
+    default:
+      -
+    metavar: SERVER_CERT
+    replacer: '#server_cert#'
+    description: указать путь до файла сертификата .pem (должен содержать всю цепочку с приватным ключем) 
   b:
     default:
       -
@@ -32,6 +38,7 @@ mode:
     essid: '{!r}'
     c: '{!r}'
     b: '--bssid {!r}'
+    s: '--server-cert {!r}'
 
 shell: bash
 script: |-
@@ -44,4 +51,4 @@ script: |-
   sudo iw $interface set type managed; 
   sudo ip link set $interface up;
   sudo nmcli dev set $interface managed yes; sleep 1;
-  sudo eaphammer --interface "$interface" --essid "$essid" --auth wpa-eap --negotiate balanced --creds #bssid# --channel "$channel";
+  sudo eaphammer --interface "$interface" --essid "$essid" --auth wpa-eap --negotiate balanced --creds #bssid# #server_cert# --channel "$channel";

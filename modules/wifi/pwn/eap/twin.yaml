@@ -25,7 +25,7 @@ arguments:
       -
     replacer: '#bssid#'
     metavar: BSSID
-    description: bssid целевой сети
+    description: задать bssid точки доступа
   c:
     default: 1
     replacer: '#channel#'

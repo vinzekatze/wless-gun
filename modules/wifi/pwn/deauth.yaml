@@ -19,7 +19,7 @@ arguments:
     metavar: CHANNEL
     multiple: true
     replacer: '#channel#'
-    regex: '\d'
+    regex: '\d+'
   s:
     metavar: MAC
     description: атаковать конкретного клиента (станцию)

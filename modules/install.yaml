@@ -1,6 +1,15 @@
 description: |-
   Скрипт установки всего, что требуется для функционирования библиотеки
 
+arguments:
+  p:
+    default:
+      -
+    description: прокси для установки пакетов (дожили)
+    replacer: '#proxy#'
+
+
+
 shell: bash
 
 file_1:
@@ -35,10 +44,14 @@ file_1:
 
 
 
-item_1: 
+item_1:
+  mode:
+    format:
+      p: >-
+        -o Acquire::http::Proxy={0!r} -o Acquire::https::Proxy={0!r}
   description: apt update -y
   script: >-
-    sudo apt update -y &&
+    sudo apt #proxy# update -y &&
     echo -e "\e[1;92m+++ APT REPOSITORIES UPDATED\e[0m" ||
     echo -e "\e[1;91m+++ APT REPOSITORIES NOT UPDATED\e[0m"
 
@@ -67,10 +80,14 @@ item_1:
 
 item_2:
   description: установка тулзов с помощью apt
+  mode:
+    format:
+      p: >-
+        -o Acquire::http::Proxy={0!r} -o Acquire::https::Proxy={0!r}
   script: >-
-    sudo apt install -y linux-headers-$(uname -r);
+    sudo apt #proxy# install -y linux-headers-$(uname -r);
     for tool in $(cat "#apt_installs#");
-    do sudo apt install -y $tool &&
+    do sudo apt #proxy# install -y $tool &&
     echo -e "\e[1;92m+++ [APT] SUCCESSFULLY INSTALLED: $tool\e[0m" ||
     echo -e "\e[1;91m+++ [APT] INSTALLATION ERROR: $tool\e[0m";
     done; sudo apt autoremove -y

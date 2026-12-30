@@ -9,7 +9,8 @@ iptables-persistent
 build-essential
 bc
 dkms
-debhelper dpkg-dev
+debhelper
+dpkg-dev
 realtek-rtl88xxau-dkms
 realtek-rtl8814au-dkms
 aircrack-ng
@@ -26,4 +27,6 @@ routersploit
 wifipumpkin3
 reaver
 wpa-sycophant
-berate-ap
+python3-cryptography
+hcxtools
+hcxdumptool
